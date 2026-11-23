@@ -421,7 +421,7 @@ export class PickitAdapter implements ICourierIntegrator {
         {
           method: 'POST',
           headers: this.authHeadersJson(),
-          body: JSON.stringify({ arrayTransactionId: [transactionId] }),
+          body: JSON.stringify({ arrayTransactionId: [String(transactionId)] }),
         },
         ETIQUETA_TIMEOUT_MS,
       );

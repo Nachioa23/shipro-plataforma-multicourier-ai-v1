@@ -147,13 +147,14 @@ export const SERVICIOS_SOPORTADOS: Record<string, Partial<Record<CodigoServicio,
     inversa_devolucion_dropoff_sucursal: null,
   },
   // Pickit — MVP (Chat B). Capacidades técnicas del adapter:
-  //   - entrega_domicilio_estandar → DOM/dispatch (POST /budget + /transaction)
   //   - entrega_sucursal / entrega_punto_retiro → PP/dispatch (Pickit Points)
-  // El resto queda null hasta confirmar en QA cuando la UAT levante (V2: SM
-  // Same-Day, express, inversas/cambios). Cotizaciones y despachos SIN validar
-  // empíricamente hasta que UAT responda (hoy 504 Gateway Time-out).
+  // Solo punto/sucursal: el contrato Intralog con Pickit NO cubre domicilio
+  // (Felipe 2026-11-23). Habilitar domicilio = ampliar contrato (comercial:
+  // Cami/César). El adapter sí tiene el path DOM implementado, pero el registry
+  // lo deja apagado hasta que el contrato lo cubra. El resto queda null hasta
+  // confirmar en QA cuando la UAT levante (V2: SM Same-Day, express, inversas/cambios).
   pickit: {
-    entrega_domicilio_estandar: "domicilio",
+    entrega_domicilio_estandar: null, // Intralog NO tiene contrato de domicilio con Pickit (Felipe 2026-11-23). Punto/sucursal únicamente. Domicilio = ampliar contrato (comercial, Cami/César).
     entrega_domicilio_express: null,            // V2: Same-Day (SM) — pendiente QA
     entrega_sucursal: "sucursal",
     entrega_punto_retiro: "sucursal",

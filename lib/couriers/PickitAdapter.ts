@@ -107,14 +107,14 @@ export class PickitAdapter implements ICourierIntegrator {
       (credenciales.sandbox ? PICKIT_UAT_URL : PICKIT_PROD_URL);
   }
 
-  // Headers de auth. Pickit usa dos casings del mismo campo según endpoint
-  // ('apikey' en unos, 'apiKey' en otros) — mandamos los dos para evitar el
-  // 401 case-sensitive. Decisión Chat B contra la doc.
+  // Headers de auth. UN SOLO `apikey` — los headers HTTP son case-insensitive
+  // y el backend PHP de Pickit los lee así. Mandar el doble casing (apikey +
+  // apiKey) hacía que fetch los fusionara en "valor, valor" y Pickit rechazaba
+  // la auth con 403 en todos los endpoints. Confirmado empíricamente en QA UAT.
   private authHeaders(): Record<string, string> {
     return {
       token: this.creds.token,
       apikey: this.creds.apiKey,
-      apiKey: this.creds.apiKey,
     };
   }
 

@@ -170,7 +170,15 @@ export class PickitAdapter implements ICourierIntegrator {
     };
 
     if (customer) body.customer = customer;
-    if (pointId) body.pointId = pointId;
+    if (pointId) {
+      // Pickit valida tipos estricto: BudgetPetitionV2_1.pointId DEBE ser int.
+      // Mandarlo como string devuelve 400 con code 46603 (type-mismatch). El
+      // caller nos lo pasa string (viene del catálogo de puntos / del
+      // sucursalDestinoId del despacho) — coercemos acá. Si no parsea, lo
+      // dejamos fuera del body y que Pickit responda.
+      const pid = Number(pointId);
+      if (Number.isFinite(pid)) body.pointId = pid;
+    }
 
     return body;
   }
@@ -213,21 +221,27 @@ export class PickitAdapter implements ICourierIntegrator {
         provinciaDestino = resolucion?.provincia;
       }
 
-      const customer = descriptor.serviceType === 'DOM'
-        ? {
-            name: 'Shipro',
-            pid: '0',
-            email: 'noreply@shipro.app',
-            phone: '0',
-            address: {
-              address: '-',
-              streetNumber: '0',
-              ...(provinciaDestino ? { province: provinciaDestino } : {}),
-              postalCode: String(params.cpDestino),
-              country: 'Argentina',
-            },
-          }
-        : undefined;
+      // Spec oficial: customer (name/lastName/pid/email/phone) es Requerido
+      // en /budget para TODOS los serviceType (no solo DOM). address es solo
+      // para DOM. Sin customer el endpoint devuelve 400.
+      const customer = {
+        name: 'Shipro',
+        lastName: '-',
+        pid: '0',
+        email: 'noreply@shipro.app',
+        phone: '0',
+        ...(descriptor.serviceType === 'DOM'
+          ? {
+              address: {
+                address: '-',
+                streetNumber: '0',
+                ...(provinciaDestino ? { province: provinciaDestino } : {}),
+                postalCode: String(params.cpDestino),
+                country: 'Argentina',
+              },
+            }
+          : {}),
+      };
 
       const body = this.construirBudgetPetition({
         descriptor,

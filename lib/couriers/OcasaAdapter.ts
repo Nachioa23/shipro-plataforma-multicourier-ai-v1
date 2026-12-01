@@ -288,7 +288,7 @@ export class OcasaAdapter implements ICourierIntegrator {
       `<pais>Argentina</pais>` +
       `</Cuit>`;
 
-    const body = `<GenerarPedido xmlns="${OCASA_NS}"><Request><PickupsList><PickupSucursal>${origenXml}${destinoXml}${detalleXml}${cuitXml}</PickupSucursal></PickupsList></Request></GenerarPedido>`;
+    const body = `<GenerarPedido xmlns="${OCASA_NS}"><RequestSucursal><PickupsList><PickupSucursal>${origenXml}${destinoXml}${detalleXml}${cuitXml}</PickupSucursal></PickupsList></RequestSucursal></GenerarPedido>`;
 
     const xml = await this.soapPost("GenerarPedido", body);
 

@@ -172,7 +172,10 @@ export class HopEnviosAdapter implements ICourierIntegrator {
     }
 
     const data: any = await res.json().catch(() => null);
-    const amountRaw = data?.amount;
+    // HOP envuelve la respuesta en { data: {...} }. Unwrap tolerante: si
+    // `data.data` existe, usarlo; si no, tratar `data` como payload plano.
+    const payload: any = data?.data ?? data;
+    const amountRaw = payload?.amount;
     const precioNeto = parseFloat(String(amountRaw ?? "").replace(",", "."));
     if (!Number.isFinite(precioNeto) || precioNeto <= 0) {
       console.info(
@@ -182,8 +185,8 @@ export class HopEnviosAdapter implements ICourierIntegrator {
     }
 
     const desc: string =
-      typeof data?.package_description === "string" && data.package_description.trim()
-        ? data.package_description.trim()
+      typeof payload?.package_description === "string" && payload.package_description.trim()
+        ? payload.package_description.trim()
         : "";
     const servicio = desc ? `Hop Envíos — ${desc}` : "Hop Envíos";
 
@@ -265,6 +268,8 @@ export class HopEnviosAdapter implements ICourierIntegrator {
         },
       };
       if (senderObj) body.sender = senderObj;
+      // HOP exige pickup_point_id (o agency_code) cuando el envío es a punto.
+      if (params.sucursalDestinoId) body.pickup_point_id = params.sucursalDestinoId;
 
       const res = await this.fetchWithAuth(`${this.baseUrl}/api/v1/shipping`, {
         method: "POST",
@@ -280,11 +285,13 @@ export class HopEnviosAdapter implements ICourierIntegrator {
       }
 
       const data: any = await res.json().catch(() => null);
+      // HOP envuelve en { data: {...} } (confirmado en pricing). Unwrap tolerante.
+      const payload: any = data?.data ?? data;
       const trackingNumber: string =
-        typeof data?.tracking_nro === "string" && data.tracking_nro.trim()
-          ? data.tracking_nro.trim()
-          : typeof data?.trackingNumber === "string" && data.trackingNumber.trim()
-          ? data.trackingNumber.trim()
+        typeof payload?.tracking_nro === "string" && payload.tracking_nro.trim()
+          ? payload.tracking_nro.trim()
+          : typeof payload?.trackingNumber === "string" && payload.trackingNumber.trim()
+          ? payload.trackingNumber.trim()
           : "";
 
       if (!trackingNumber) {
@@ -295,8 +302,8 @@ export class HopEnviosAdapter implements ICourierIntegrator {
       }
 
       const labelUrl: string | undefined =
-        typeof data?.label_url === "string" && data.label_url.trim()
-          ? data.label_url.trim()
+        typeof payload?.label_url === "string" && payload.label_url.trim()
+          ? payload.label_url.trim()
           : undefined;
 
       const bulto: ResultadoBulto = { tracking: trackingNumber };
@@ -347,11 +354,13 @@ export class HopEnviosAdapter implements ICourierIntegrator {
       );
       if (!res.ok) return "Error de Conexión";
       const data: any = await res.json().catch(() => null);
+      // HOP envuelve en { data: {...} }. Unwrap tolerante (igual que pricing/shipping).
+      const payload: any = data?.data ?? data;
       const raw: string =
-        typeof data?.last_status === "string"
-          ? data.last_status
-          : typeof data?.status === "string"
-          ? data.status
+        typeof payload?.last_status === "string"
+          ? payload.last_status
+          : typeof payload?.status === "string"
+          ? payload.status
           : "";
       if (!raw || String(raw).trim().length === 0) return "Desconocido";
       return this.traducirEstado(String(raw).trim());

@@ -95,6 +95,12 @@ async function authBySession(request: NextRequest): Promise<AuthResult> {
     // DEUDA 19: email preservado por NextAuth default JWT (viene del authorize() en lib/auth.ts).
     return { ok: true, empresaId: null, mode: "session", rol: token.rol, email: token.email ?? undefined };
   }
+  // Guard defensivo: si el token NO trae empresaId (undefined por sesión stale/malformada
+  // de una build vieja), el findUnique de abajo explotaría con PrismaClientValidationError
+  // y devolvería 500. Devolvemos 401 limpio para que el cliente re-loguee.
+  if (token.empresaId == null) {
+    return { ok: false, response: NextResponse.json({ error: "Sesión inválida" }, { status: 401 }) };
+  }
   const empresa = await prisma.empresa.findUnique({
     where: { id: token.empresaId },
     select: { activo: true }

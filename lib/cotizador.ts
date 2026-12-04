@@ -751,19 +751,27 @@ export async function cotizar(input: CotizarInput): Promise<CotizarResult> {
     if (regla.condicionVariable === "VALOR_CARRITO") valorEval = valorCarrito;
     if (regla.condicionVariable === "PESO_PAQUETE") valorEval = pesoTotal;
 
-    if (regla.condicionOperador === "MAYOR_A" && valorEval > (regla.condicionValor1 || 0)) condicionCumplida = true;
-    if (regla.condicionOperador === "MENOR_A" && valorEval < (regla.condicionValor1 || 0)) condicionCumplida = true;
-    if (regla.condicionOperador === "IGUAL_A" && valorEval === (regla.condicionValor1 || 0)) condicionCumplida = true;
-    // DEUDA 186 Fase 2 pieza 1 — operador ENTRE (cierra DEUDA 100, opción muerta: UI lo ofrecía, motor no lo
-    // ejecutaba). Rango inclusivo [v1, v2] sobre variables numéricas (VALOR_CARRITO, PESO_PAQUETE). Si falta
-    // condicionValor2 (regla mal cargada) → no matchea (fallback false explícito, no crash).
-    if (
-      regla.condicionOperador === "ENTRE" &&
-      regla.condicionValor1 != null &&
-      regla.condicionValor2 != null &&
-      valorEval >= regla.condicionValor1 &&
-      valorEval <= regla.condicionValor2
-    ) condicionCumplida = true;
+    // Los operadores numéricos solo aplican a variables numéricas. Sin este guard,
+    // una regla PROVINCIA_DESTINO (IGUAL_A) con valorEval=0 y condicionValor1=null
+    // daba 0 === (null||0) → true y matcheaba todos los envíos.
+    const esVariableNumerica =
+      regla.condicionVariable === "VALOR_CARRITO" || regla.condicionVariable === "PESO_PAQUETE";
+
+    if (esVariableNumerica) {
+      if (regla.condicionOperador === "MAYOR_A" && valorEval > (regla.condicionValor1 || 0)) condicionCumplida = true;
+      if (regla.condicionOperador === "MENOR_A" && valorEval < (regla.condicionValor1 || 0)) condicionCumplida = true;
+      if (regla.condicionOperador === "IGUAL_A" && valorEval === (regla.condicionValor1 || 0)) condicionCumplida = true;
+      // DEUDA 186 Fase 2 pieza 1 — operador ENTRE (cierra DEUDA 100, opción muerta: UI lo ofrecía, motor no lo
+      // ejecutaba). Rango inclusivo [v1, v2] sobre variables numéricas (VALOR_CARRITO, PESO_PAQUETE). Si falta
+      // condicionValor2 (regla mal cargada) → no matchea (fallback false explícito, no crash).
+      if (
+        regla.condicionOperador === "ENTRE" &&
+        regla.condicionValor1 != null &&
+        regla.condicionValor2 != null &&
+        valorEval >= regla.condicionValor1 &&
+        valorEval <= regla.condicionValor2
+      ) condicionCumplida = true;
+    }
 
     // DEUDA 186 Fase 2 pieza 2 — variable PROVINCIA_DESTINO (cierra DEUDA 99, opción muerta: UI
     // la ofrecía, motor no la ejecutaba). Comparación de nombre canónico vía normalizarProvincia:

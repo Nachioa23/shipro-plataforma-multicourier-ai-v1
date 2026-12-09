@@ -30,7 +30,7 @@ import { CourierFactory } from "@/lib/couriers/CourierFactory";
 import { obtenerCredencialesShipro } from "@/lib/couriers/credenciales";
 import { normalizarParaComparacion } from "@/lib/couriers/normalizar";
 import type { ResultadoBulto } from "@/lib/couriers/CourierInterface";
-import { debitoAplicadoEnvio } from "@/lib/finanzas/debito-aplicado";
+import { aplicarDebitoEnvio } from "@/lib/finanzas/aplicar-debito-envio";
 import { Prisma, EstadoLiquidacion, type DepositoCourierConfig } from "@prisma/client";
 
 export interface CrearEnvioInput {
@@ -1288,52 +1288,26 @@ export async function crearEnvio(input: CrearEnvioInput) {
     const debeDebitar = esRamaB ? !bloqueadoPorSaldo : hayEtiquetaCourierReal;
 
     if (debeDebitar) {
-      // Anti-doble-débito: consulta el ledger DENTRO de la tx para read-your-writes.
-      // Envío recién creado → yaAplicado=0 → delta=montoDebito. Idempotencia adicional si por
-      // alguna razón hubiera un DEBITO_ENVIO previo (retry, race).
-      const yaAplicado = await debitoAplicadoEnvio(envioCreado.id, tx);
-      const delta = montoDebito.sub(yaAplicado);
+      const descripcionRama = esRamaB
+        ? `Fee Shipro ${trackingOficial} — ${courierReal.nombre} (flete facturado por el courier al cliente)`
+        : `Envío ${trackingOficial} — ${courierReal.nombre}`;
 
-      if (delta.gt(0)) {
-        const descripcionRama = esRamaB
-          ? `Fee Shipro ${trackingOficial} — ${courierReal.nombre} (flete facturado por el courier al cliente)`
-          : `Envío ${trackingOficial} — ${courierReal.nombre}`;
+      // DEUDA 174 Pieza 2 + DEUDA 136 Fase A — ambas políticas viven adentro de
+      // aplicarDebitoEnvio (lib/finanzas/aplicar-debito-envio.ts): consulta del
+      // ledger (anti-doble-débito, idempotente ante retry/race), decrement
+      // atómico de Empresa.saldoActivo, create MovimientoFinanciero con
+      // saldoPosterior real post-write. Byte-idéntico al bloque inline previo
+      // — extracción pura compartida con lib/metricas/* y
+      // lib/envios/aplicar-estado-courier.ts.
+      const resultadoDebito = await aplicarDebitoEnvio(tx, {
+        empresaId,
+        envioId: envioCreado.id,
+        montoObjetivo: montoDebito,
+        tracking: trackingOficial,
+        descripcion: descripcionRama,
+      });
 
-        // DEUDA 136 Fase A de [[DEUDA 138]] (2026-10-08): decremento ATÓMICO en vez
-        // del read-then-write previo (`saldoPosteriorDelta = saldoActual.sub(delta)` +
-        // `update({ saldoActivo: saldoPosteriorDelta })`). El patrón viejo era un
-        // classic lost-update bajo READ COMMITTED: dos tx concurrentes leían el mismo
-        // saldoActivo stale desde empresaData y pisaban el write del otro → saldo
-        // quedaba menos-negativo que la suma real de los MovimientoFinanciero →
-        // bloqueo/suspensión disparaban TARDE. Movimientos nunca se perdían (cada
-        // uno con PK propio), pero el `saldoPosterior` del snapshot y el valor del
-        // Empresa.saldoActivo quedaban incoherentes. Fix: Postgres hace la
-        // aritmética atomic con `{ decrement: delta }` (serializa updates sobre la
-        // misma fila), devolvemos el saldo real post-write con `select` para
-        // alimentar: (a) el saldoPosterior del MovimientoFinanciero, y
-        // (b) evaluarSuspension (dispara al momento correcto, no late).
-        // ORDEN dentro de la MISMA tx: update atómico → leer saldo real → create
-        // Movimiento con el valor real → evaluar suspensión con el valor real.
-        // El monto `delta` es byte-idéntico al previo — solo cambia CÓMO se escribe.
-        const empresaActualizada = await tx.empresa.update({
-          where: { id: empresaId },
-          data: { saldoActivo: { decrement: delta } },
-          select: { saldoActivo: true },
-        });
-        const saldoPosteriorReal = empresaActualizada.saldoActivo;
-
-        await tx.movimientoFinanciero.create({
-          data: {
-            empresaId,
-            tipo: "DEBITO_ENVIO",
-            monto: delta.neg(),
-            saldoPosterior: saldoPosteriorReal,
-            referencia: trackingOficial,
-            descripcion: descripcionRama,
-            envioId: envioCreado.id
-          }
-        });
-
+      if (resultadoDebito) {
         // DEUDA 22 (2026-06-18): evaluar suspension post-debit.
         // Si saldo cruzo umbral -(limite * 1.5), marcar Empresa.suspendida=true.
         // El helper suspenderEmpresa actualiza BD + audit log + mail admin.
@@ -1342,14 +1316,14 @@ export async function crearEnvio(input: CrearEnvioInput) {
         // legitimos por fallas en notificaciones).
         // DEUDA 136 (2026-10-08): recibe el saldo REAL post-atomic (no el stale calc).
         const { debeSuspender } = evaluarSuspension(
-          saldoPosteriorReal,
+          resultadoDebito.saldoPosterior,
           empresaConData.limiteDescubierto ?? new Prisma.Decimal(0),
           false  // suspendidaActual = false porque si fuera true, el pre-check lo hubiera bloqueado
         );
         if (debeSuspender) {
           // Schedule post-tx (no await dentro de la tx).
           suspensionPendiente = {
-            saldoFinal: saldoPosteriorReal,
+            saldoFinal: resultadoDebito.saldoPosterior,
             limiteAfectado: empresaConData.limiteDescubierto ?? new Prisma.Decimal(0),
           };
         }

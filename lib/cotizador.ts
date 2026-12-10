@@ -847,39 +847,50 @@ export async function cotizar(input: CotizarInput): Promise<CotizarResult> {
   }
 
   // ==========================================================================
-  // DEUDA 186 FASE 3 PIEZA 3 (2026-10-22) — SCORING EN SOMBRA.
+  // DEUDA 186 FASES 3 + 4.0 — SCORING PONDERADO (sombra + selector).
   //
-  // Calcula qué courier HABRÍA elegido el scoring ponderado (costo + confiabilidad
-  // + velocidad + capacidad con los pesos de la empresa) y persiste la comparación
-  // vs lo que el motor real eligió. NUNCA afecta la selección ni el precio.
+  // FASE 3 (sombra): calcula qué courier HABRÍA elegido el scoring y persiste
+  // MotorReglaShadowLog SIN afectar la selección. Fire-and-forget.
   //
-  // GUARD: default OFF (empresa.motorReglasShadow + ENV ambos false por default).
-  // Dormido hasta que Nacho prenda un cliente piloto. Zero impacto en prod si no
-  // se activa.
+  // FASE 4.0 (selector): si motorScoringActivo ON y la regla aplicada NO es
+  // PRIORIZAR_SLA/PRIORIZAR_PRECIO, REORDENA finalDomicilio/finalSucursal por
+  // score desc (reemplaza el sort tradicional). FORZAR_COURIER ya filtró antes
+  // → preserva override del operador. FAIL-SAFE: try/catch → fallback a orden
+  // tradicional (nunca rompe la cotización).
   //
-  // READ-ONLY STRICT (verificado por greps post-commit):
-  //   - NO reasigna finalDomicilio/finalSucursal (solo lee [0]).
-  //   - NO muta OpcionTarifa.precioFinal (solo .toNumber() que devuelve copia).
-  //   - NO cambia el return.
-  //   - Scoring recibe COPIAS defensivas ([...finalX]).
-  //   - Persist fire-and-forget (.catch warn) — mismo patrón que
-  //     registroCoberturaVacia. Si falla, NO rompe la cotización.
+  // GUARDS (ambos default OFF):
+  //   - shadowOn = empresa.motorReglasShadow || ENV MOTOR_REGLAS_SHADOW_ON=true
+  //   - selectorOn = empresa.motorScoringActivo || ENV SCORING_SELECTOR_ON=true
+  //
+  // SHADOW LOG: winnerActual = ganador TRADICIONAL (pre-rerank) SIEMPRE,
+  // para que la comparación tradicional-vs-scoring quede registrada incluso
+  // con selector ON.
   // ==========================================================================
   const shadowOn =
     (empresa?.motorReglasShadow ?? false) ||
     process.env.MOTOR_REGLAS_SHADOW_ON === "true";
-  if (shadowOn && (finalDomicilio.length > 0 || finalSucursal.length > 0)) {
-    // Copias defensivas — el scoring NUNCA toca los arrays reales.
-    const opcionesShadowDom = [...finalDomicilio];
-    const opcionesShadowSuc = [...finalSucursal];
+  const selectorOn =
+    (empresa?.motorScoringActivo ?? false) ||
+    process.env.SCORING_SELECTOR_ON === "true";
+  const reglaPriorizadoraActiva =
+    reglaAplicada?.accionTipo === "PRIORIZAR_SLA" ||
+    reglaAplicada?.accionTipo === "PRIORIZAR_PRECIO";
+  const aplicarSelector = selectorOn && !reglaPriorizadoraActiva;
+  const scoringNecesario = shadowOn || aplicarSelector;
 
-    // Mapa upper-case dedicado: el mapaCourierIds existente (L355) usa el
-    // nombre canónico sin uppercase; las OpcionTarifa.courier están uppercase
-    // (L605/L651). Construimos uno nuevo para evitar el mismatch de case.
+  // Snapshots del ganador TRADICIONAL antes de cualquier rerank. Son refs
+  // baratas y SIEMPRE se calculan — si no hubo rerank, igualan a final*[0].
+  const winnerTradDom: OpcionTarifa | null = finalDomicilio[0] ?? null;
+  const winnerTradSuc: OpcionTarifa | null = finalSucursal[0] ?? null;
+
+  if (scoringNecesario && (finalDomicilio.length > 0 || finalSucursal.length > 0)) {
+    // Prep común compartida entre selector y sombra.
+    // mapaCourierIdsUpper: el mapa canónico (L355) usa nombre sin uppercase;
+    // las OpcionTarifa.courier están uppercase (L605/L651). Construimos uno
+    // dedicado para evitar el mismatch de case.
     const mapaCourierIdsUpper = new Map<string, number>(
       couriersReales.map((c) => [c.nombre.toUpperCase(), c.id]),
     );
-
     const pesos = {
       costo: empresa!.pesoCostoScoring.toNumber(),
       sla: empresa!.pesoSlaScoring.toNumber(),
@@ -887,91 +898,167 @@ export async function cotizar(input: CotizarInput): Promise<CotizarResult> {
       capacidad: empresa!.pesoCapacidadScoring.toNumber(),
     };
     const ventanaDias = empresa!.ventanaConfiabilidadDias as VentanaConfiabilidad;
-    const reglaIdSnap = reglaAplicada?.id ?? null;
-    const reglaNombreSnap = reglaAplicada?.nombre ?? null;
-    const provinciaSnap = provinciaDestino ?? "";
 
-    // Fire-and-forget: NO se awaitea. Si falla el scoring o la persistencia,
-    // el .catch final loggea un warn y la cotización sigue intacta.
-    Promise.all([
-      opcionesShadowDom.length > 0
-        ? calcularScoring(
-            opcionesShadowDom,
-            mapaCourierIdsUpper,
-            { provinciaDestino, ventanaDias },
-            pesos,
-          )
-        : Promise.resolve(null),
-      opcionesShadowSuc.length > 0
-        ? calcularScoring(
-            opcionesShadowSuc,
-            mapaCourierIdsUpper,
-            { provinciaDestino, ventanaDias },
-            pesos,
-          )
-        : Promise.resolve(null),
-    ])
-      .then(async ([resDom, resSuc]) => {
-        const persistirLado = async (
-          tipoEntrega: "domicilio" | "sucursal",
-          opcionesReal: OpcionTarifa[],
-          resultado: Awaited<ReturnType<typeof calcularScoring>> | null,
-        ): Promise<void> => {
-          if (!resultado || opcionesReal.length === 0) return;
-          // winnerReal = SOLO LECTURA de [0]; cero mutación del array.
-          const winnerReal = opcionesReal[0];
-          const winnerRealCourierId =
-            mapaCourierIdsUpper.get(winnerReal.courier.toUpperCase()) ?? null;
-          const precioActual = winnerReal.precioFinal.toNumber();
-          const scoreActual =
-            resultado.componentes.find(
-              (c) => c.courierId === winnerRealCourierId,
-            )?.score ?? 0;
-          const precioShadow = resultado.ganador?.precioFinal ?? 0;
-          const scoreShadow = resultado.ganador?.score ?? 0;
-          const winnerShadowCourierId =
-            resultado.ganador?.courierId ?? null;
-          const coinciden =
-            winnerRealCourierId != null &&
-            winnerShadowCourierId != null &&
-            winnerRealCourierId === winnerShadowCourierId;
+    // Rerank por score desc, tiebreak por orden original (estabilidad).
+    // Matcheo por ÍNDICE: calcularScoring devuelve componentes 1-a-1 con el
+    // input (invariante del helper puro — opciones.map en scoring.ts:136).
+    // Matchear por courierId es incorrecto: múltiples variantes del mismo
+    // courier compartirían el score de la primera (la .find() devuelve
+    // siempre la misma entrada), pisando las señales reales de cada variante.
+    // Si componentes.length < opciones.length (contrato roto), el elemento
+    // sin componente cae a -Infinity → queda al final sin descartar nada.
+    const rerankByScore = (
+      opciones: OpcionTarifa[],
+      resultado: Awaited<ReturnType<typeof calcularScoring>> | null,
+    ): OpcionTarifa[] => {
+      if (!resultado || opciones.length === 0) return opciones;
+      const scored = opciones.map((op, idx) => {
+        return { op, score: resultado.componentes[idx]?.score ?? -Infinity, idx };
+      });
+      scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+      return scored.map((s) => s.op);
+    };
 
-          await prisma.motorReglaShadowLog.create({
-            data: {
-              empresaId: empresaId!,
-              provinciaDestino: provinciaSnap,
-              tipoEntrega,
-              winnerActualCourierId: winnerRealCourierId,
-              winnerShadowCourierId,
-              coinciden,
-              scoreActual: scoreActual.toFixed(4),
-              scoreShadow: scoreShadow.toFixed(4),
-              deltaScore: (scoreShadow - scoreActual).toFixed(4),
-              // FASE 3 inicial: envioRealId null — el cotizador no sabe qué
-              // envío se creará. Backfill queda para FASE 3.5 (pieza separada).
-              envioRealId: null,
-              precioActual: precioActual.toFixed(2),
-              precioShadow: precioShadow.toFixed(2),
-              sobrecostoShadow: (precioShadow - precioActual).toFixed(2),
-              pesosSnapshot: pesos,
-              // componentesSnapshot: por courier, para explicar el "por qué"
-              // del score (nivelSla, etiquetaSla, cᵢ por dimensión).
-              componentesSnapshot: resultado.componentes as unknown as Prisma.InputJsonValue,
-              reglaAplicadaId: reglaIdSnap,
-              reglaAplicadaNombre: reglaNombreSnap,
-            },
-          });
-        };
+    // Resultados del selector (reusables por el shadow log si ambos ON).
+    let resSelectorDom: Awaited<ReturnType<typeof calcularScoring>> | null = null;
+    let resSelectorSuc: Awaited<ReturnType<typeof calcularScoring>> | null = null;
 
-        await persistirLado("domicilio", finalDomicilio, resDom);
-        await persistirLado("sucursal", finalSucursal, resSuc);
-      })
-      .catch((err) => {
+    // === FASE 4.0 — SELECTOR (await + rerank, fail-safe) ===
+    if (aplicarSelector) {
+      try {
+        const [resDom, resSuc] = await Promise.all([
+          finalDomicilio.length > 0
+            ? calcularScoring(
+                finalDomicilio,
+                mapaCourierIdsUpper,
+                { provinciaDestino, ventanaDias },
+                pesos,
+              )
+            : Promise.resolve(null),
+          finalSucursal.length > 0
+            ? calcularScoring(
+                finalSucursal,
+                mapaCourierIdsUpper,
+                { provinciaDestino, ventanaDias },
+                pesos,
+              )
+            : Promise.resolve(null),
+        ]);
+        resSelectorDom = resDom;
+        resSelectorSuc = resSuc;
+        finalDomicilio = rerankByScore(finalDomicilio, resDom);
+        finalSucursal = rerankByScore(finalSucursal, resSuc);
+      } catch (err) {
         console.warn(
-          "[cotizador] shadow log falló (no rompe cotización):",
+          "[cotizador] selector scoring falló; fallback a orden tradicional:",
           err,
         );
-      });
+        // winnerTrad* quedan intactos; finalDomicilio/finalSucursal no se tocan.
+      }
+    }
+
+    // === FASE 3 — SOMBRA (persist MotorReglaShadowLog, fire-and-forget) ===
+    if (shadowOn) {
+      const provinciaSnap = provinciaDestino ?? "";
+      const reglaIdSnap = reglaAplicada?.id ?? null;
+      const reglaNombreSnap = reglaAplicada?.nombre ?? null;
+
+      // Copias defensivas de los arrays TRADICIONALES post-FORZAR (idénticos al
+      // comportamiento previo si selectorOff; si selector corrió, igual queremos
+      // registrar la comparación tradicional-vs-scoring, para lo cual el
+      // winnerActual es winnerTradDom/Suc capturado pre-rerank).
+      const opcionesShadowDom = [...finalDomicilio];
+      const opcionesShadowSuc = [...finalSucursal];
+
+      // Si el selector ya calculó el scoring, reusar sus resultados. Si no,
+      // calcular ahora (fire-and-forget: NO bloquea la cotización).
+      const scoringPromise: Promise<
+        [
+          Awaited<ReturnType<typeof calcularScoring>> | null,
+          Awaited<ReturnType<typeof calcularScoring>> | null,
+        ]
+      > =
+        resSelectorDom !== null || resSelectorSuc !== null
+          ? Promise.resolve([resSelectorDom, resSelectorSuc])
+          : Promise.all([
+              opcionesShadowDom.length > 0
+                ? calcularScoring(
+                    opcionesShadowDom,
+                    mapaCourierIdsUpper,
+                    { provinciaDestino, ventanaDias },
+                    pesos,
+                  )
+                : Promise.resolve(null),
+              opcionesShadowSuc.length > 0
+                ? calcularScoring(
+                    opcionesShadowSuc,
+                    mapaCourierIdsUpper,
+                    { provinciaDestino, ventanaDias },
+                    pesos,
+                  )
+                : Promise.resolve(null),
+            ]);
+
+      scoringPromise
+        .then(async ([resDom, resSuc]) => {
+          const persistirLado = async (
+            tipoEntrega: "domicilio" | "sucursal",
+            opcionesReal: OpcionTarifa[],
+            resultado: Awaited<ReturnType<typeof calcularScoring>> | null,
+            winnerActual: OpcionTarifa | null,
+          ): Promise<void> => {
+            if (!resultado || opcionesReal.length === 0 || !winnerActual) return;
+            // winnerActual viene SIEMPRE del snapshot tradicional pre-rerank
+            // (winnerTradDom/Suc). Si selectorOff, winnerTrad* === final*[0].
+            const winnerRealCourierId =
+              mapaCourierIdsUpper.get(winnerActual.courier.toUpperCase()) ?? null;
+            const precioActual = winnerActual.precioFinal.toNumber();
+            const scoreActual =
+              resultado.componentes.find(
+                (c) => c.courierId === winnerRealCourierId,
+              )?.score ?? 0;
+            const precioShadow = resultado.ganador?.precioFinal ?? 0;
+            const scoreShadow = resultado.ganador?.score ?? 0;
+            const winnerShadowCourierId = resultado.ganador?.courierId ?? null;
+            const coinciden =
+              winnerRealCourierId != null &&
+              winnerShadowCourierId != null &&
+              winnerRealCourierId === winnerShadowCourierId;
+
+            await prisma.motorReglaShadowLog.create({
+              data: {
+                empresaId: empresaId!,
+                provinciaDestino: provinciaSnap,
+                tipoEntrega,
+                winnerActualCourierId: winnerRealCourierId,
+                winnerShadowCourierId,
+                coinciden,
+                scoreActual: scoreActual.toFixed(4),
+                scoreShadow: scoreShadow.toFixed(4),
+                deltaScore: (scoreShadow - scoreActual).toFixed(4),
+                envioRealId: null,
+                precioActual: precioActual.toFixed(2),
+                precioShadow: precioShadow.toFixed(2),
+                sobrecostoShadow: (precioShadow - precioActual).toFixed(2),
+                pesosSnapshot: pesos,
+                componentesSnapshot:
+                  resultado.componentes as unknown as Prisma.InputJsonValue,
+                reglaAplicadaId: reglaIdSnap,
+                reglaAplicadaNombre: reglaNombreSnap,
+              },
+            });
+          };
+
+          await persistirLado("domicilio", opcionesShadowDom, resDom, winnerTradDom);
+          await persistirLado("sucursal", opcionesShadowSuc, resSuc, winnerTradSuc);
+        })
+        .catch((err) => {
+          console.warn(
+            "[cotizador] shadow log falló (no rompe cotización):",
+            err,
+          );
+        });
+    }
   }
 
   // DEUDA 32+37 (Fase J): deteccion de cobertura vacia (ningun courier pudo

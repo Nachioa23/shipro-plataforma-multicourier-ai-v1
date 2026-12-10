@@ -64,6 +64,19 @@ model Empresa {
   // esto para apagar todo el shadow sin redeploy.
   motorReglasShadow Boolean @default(false)
 
+  // DEUDA 186 FASE 4.0 — flag opt-in del scoring como SELECTOR real (default off).
+  // true = el cotizador reordena finalDomicilio/finalSucursal por score desc
+  // (reemplaza el sort tradicional precio/SLA) manteniendo intactos:
+  //   - FORZAR_COURIER (ya filtró antes, override explícito del operador)
+  //   - PRIORIZAR_SLA / PRIORIZAR_PRECIO (reglas condicionales de empresa
+  //     ganan sobre el motor automático)
+  // El shadow log sigue escribiendo (con winnerActual = ganador TRADICIONAL,
+  // winnerShadow = ganador POST-scoring) para que la divergencia quede
+  // registrada aunque el selector esté ON. ENV global SCORING_SELECTOR_ON pisa
+  // esto para apagar todo el selector sin redeploy. FAIL-SAFE: si
+  // calcularScoring falla, la cotización cae al orden tradicional (nunca rompe).
+  motorScoringActivo Boolean @default(false)
+
   // Modo B — política de empaquetado de TARIFA FIJA (no es empaquetado físico real).
   // Si empaqueModoBActivo=true, todos los envíos de la empresa cotizan como UN bulto con
   // estos parámetros fijos, sin importar el contenido real del carrito. Es una regla

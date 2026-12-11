@@ -463,19 +463,30 @@ export async function cotizar(input: CotizarInput): Promise<CotizarResult> {
     if (!tarifa || !tarifa.gt(0)) return null;
 
     let slaHorasFallback: number;
-    try {
-      const promesa = await calcularPromesaCalibrada(
-        config.id,
-        depositoIdParaCalibracion,
-        provinciaParaPromesa,
-        config.nombreCourier
-      );
-      slaHorasFallback = promesa.slaHoras;
-    } catch {
-      // Catch defensivo: el helper lanzó excepción. Alineado con el piso
-      // único de la cascada (PIEZA 1+2) para que el piso de emergencia
-      // coincida con el nivel 4 del helper — una única fuente de verdad.
+    // Resolver Courier.id REAL vía mapaCourierIds; `config.id` es
+    // CredencialCourier.id y pasarlo a la cascada rompía niveles 1-4 (todas
+    // las tablas filtran por Courier.id). Guarda defensiva: si el nombre no
+    // resuelve (no debería, `couriersReales` se arma de los mismos nombres),
+    // caer al piso explícitamente — `where: { courierId: undefined }` en
+    // Prisma omitiría el filtro y matchearía todos los couriers.
+    const courierIdRealFb = mapaCourierIds.get(config.nombreCourier);
+    if (courierIdRealFb == null) {
       slaHorasFallback = PISO_PROMESA_HORAS;
+    } else {
+      try {
+        const promesa = await calcularPromesaCalibrada(
+          courierIdRealFb,
+          depositoIdParaCalibracion,
+          provinciaParaPromesa,
+          config.nombreCourier
+        );
+        slaHorasFallback = promesa.slaHoras;
+      } catch {
+        // Catch defensivo: el helper lanzó excepción. Alineado con el piso
+        // único de la cascada (PIEZA 1+2) para que el piso de emergencia
+        // coincida con el nivel 4 del helper — una única fuente de verdad.
+        slaHorasFallback = PISO_PROMESA_HORAS;
+      }
     }
     const textoFallback = await calcularFechaEstimada(slaHorasFallback);
 
@@ -593,12 +604,28 @@ export async function cotizar(input: CotizarInput): Promise<CotizarResult> {
       // - Nivel 5: piso plano 96h / 4 dias habiles (PISO_PROMESA_HORAS).
       // Decision B.2: etiqueta UX binaria mantenida. esSlaReal = true si la
       // calibracion es real (nivel 1 o 2), false para promedio / declarado / piso.
-      const promesaResult = await calcularPromesaCalibrada(
-        config.id,
-        depositoIdParaCalibracion,
-        provinciaParaPromesa,
-        config.nombreCourier
-      );
+      // Resolver Courier.id REAL vía mapaCourierIds; `config.id` es
+      // CredencialCourier.id y pasarlo a la cascada rompía niveles 1-4
+      // (tablas filtran por Courier.id). Guarda defensiva: si el nombre no
+      // resuelve, caer al piso explícitamente — `where: { courierId:
+      // undefined }` en Prisma omitiría el filtro y matchearía todos los
+      // couriers (peor que el bug anterior).
+      const courierIdReal = mapaCourierIds.get(config.nombreCourier);
+      const promesaResult: Awaited<ReturnType<typeof calcularPromesaCalibrada>> =
+        courierIdReal == null
+          ? {
+              slaHoras: PISO_PROMESA_HORAS,
+              nivel: 5,
+              cantidadMuestra: null,
+              etiqueta: "Tiempo estimado",
+              esCalibracionReal: false,
+            }
+          : await calcularPromesaCalibrada(
+              courierIdReal,
+              depositoIdParaCalibracion,
+              provinciaParaPromesa,
+              config.nombreCourier
+            );
       const slaHorasFinal = promesaResult.slaHoras;
       const esSlaReal = promesaResult.esCalibracionReal;
 

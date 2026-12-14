@@ -40,9 +40,8 @@ export class HopEnviosAdapter implements ICourierIntegrator {
   private baseUrl: string;
   private creds: CredencialesHopEnvios;
 
-  // DEUDA 141: el campo `amount` de la respuesta pricing/estimate no documenta
-  // IVA. Se trata como neto — mismo criterio conservador que OCA y CA. Si Hop
-  // confirma que los precios incluyen IVA, este flag pasa a true.
+  // DEUDA 141: tarifa pricing/estimate SIN IVA — CONFIRMADO sin IVA (HOP 2026-12-14).
+  // El sistema aplica el 21% aguas arriba sobre precioNeto, igual que OCA/CA.
   readonly tarifaApiIncluyeIva = false;
 
   // Cache de token con expiración real (del campo expires_in de /login) + lock
@@ -268,8 +267,8 @@ export class HopEnviosAdapter implements ICourierIntegrator {
         },
       };
       if (senderObj) body.sender = senderObj;
-      // HOP exige pickup_point_id (o agency_code) cuando el envío es a punto.
-      if (params.sucursalDestinoId) body.pickup_point_id = params.sucursalDestinoId;
+      // HOP exige agency_code (4 dígitos) cuando el envío es a punto HOP (no it.id).
+      if (params.sucursalDestinoId) body.agency_code = params.sucursalDestinoId;
 
       const res = await this.fetchWithAuth(`${this.baseUrl}/api/v1/shipping`, {
         method: "POST",
@@ -334,7 +333,17 @@ export class HopEnviosAdapter implements ICourierIntegrator {
         `Hop Envíos: no hay URL de etiqueta para ${ref.trackingNumber}. Re-despachá para regenerar.`,
       );
     }
-    const res = await fetchConTimeout(ref.etiquetaUrl, { method: "GET" }, ETIQUETA_TIMEOUT_MS);
+    // HOP label CDN responde 403 a fetch pelado; requiere bearer + UA de navegador.
+    const headers = {
+      ...(await this.authHeader()),
+      "User-Agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+    };
+    const res = await fetchConTimeout(
+      ref.etiquetaUrl,
+      { method: "GET", headers },
+      ETIQUETA_TIMEOUT_MS,
+    );
     if (!res.ok) {
       throw new Error(
         `Hop Envíos: error al descargar etiqueta (HTTP ${res.status}) para ${ref.trackingNumber}`,
@@ -421,16 +430,22 @@ export class HopEnviosAdapter implements ICourierIntegrator {
 
       const sucursales: SucursalInfo[] = [];
       for (const it of items) {
-        const enable = it?.enable === true;
-        const habilitado =
-          it?.allow_deliveries === true || it?.allow_drop_off === true;
-        if (!enable || !habilitado) continue;
+        // HOP devuelve allow_deliveries/allow_drop_off como NÚMEROS (1/0), no bool.
+        // Truthy: incluir si alguno de los dos está prendido.
+        const habilitado = Boolean(it?.allow_deliveries) || Boolean(it?.allow_drop_off);
+        // `enable` puede no venir en el payload de HOP: si no viene, no bloquea.
+        // Solo excluimos si viene y es explícitamente 0/false.
+        const enableExplicit = it?.enable;
+        const enableBlocks =
+          enableExplicit === false || enableExplicit === 0 || enableExplicit === "0";
+        if (!habilitado || enableBlocks) continue;
 
-        const id = it?.id;
-        if (id == null) continue;
+        // El despacho exige agency_code (4 dígitos), no it.id (otro identificador).
+        const agencyCode = it?.agency_code;
+        if (agencyCode == null) continue;
 
         const suc: SucursalInfo = {
-          id: String(id),
+          id: String(agencyCode),
           nombre: String(it?.reference_name ?? "").trim(),
           direccion: `${String(it?.street ?? "").trim()} ${String(it?.door_number ?? "").trim()}`.trim(),
           localidad: String(it?.city ?? "").trim(),

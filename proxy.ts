@@ -31,6 +31,7 @@ const PUBLIC_API_EXACT = [
 ];
 const API_KEY_EXACT = [
   "/api/checkouts",
+  "/api/sfcc/orders/import", // SFCC Mitad A — ingest observational orders por API Key (DEUDA 128 idempotency pattern).
 ];
 const DUAL_EXACT = [
   "/api/cotizar",

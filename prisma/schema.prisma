@@ -157,7 +157,6 @@ model Empresa {
   shipmentsFlex               ShipmentFlex[]
   // DEUDA 185 ETAPA 1 — accesos de la empresa al directorio de contactos compartidos.
   contactosEmpresa            ContactoEmpresa[]
-  ordenesObservadas OrdenObservada[]
 }
 
 // ==========================================
@@ -2961,45 +2960,4 @@ model TokenSetupApiKey {
   createdAt DateTime @default(now())
 
   @@index([empresaId])
-}
-
-model OrdenObservada {
-  id        Int     @id @default(autoincrement())
-
-  empresaId Int
-  empresa   Empresa @relation(fields: [empresaId], references: [id])
-  source    String
-  orderNo   String
-
-  fechaOrden DateTime?
-  currency   String?
-  status     String?
-
-  buyerNombre   String?
-  buyerEmail    String?
-  buyerTelefono String?
-
-  envioProvincia    String?
-  envioCodigoPostal String?
-  envioCiudad       String?
-  envioMetodo       String?
-  direccionEnvio    Json?
-
-  totalMercaderia Decimal? @db.Decimal(12, 2)
-  totalEnvio      Decimal? @db.Decimal(12, 2)
-  totalImpuestos  Decimal? @db.Decimal(12, 2)
-  totalBruto      Decimal? @db.Decimal(12, 2)
-
-  items Json?
-
-  problemas Json?
-
-  mileTrackingId String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@unique([empresaId, source, orderNo])
-  @@index([empresaId, fechaOrden])
-  @@index([empresaId, status])
 }

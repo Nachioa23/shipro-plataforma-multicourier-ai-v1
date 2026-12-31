@@ -422,6 +422,7 @@ model Courier {
   auditoriasConfiguracion AuditoriaConfiguracion[]
   // MEF Fase 2.2 — asignaciones courier↔zona Flex donde este courier fue elegido.
   asignacionesCourierZonaFlex AsignacionCourierZonaFlex[]
+  conexionesPorDefault Conexion[] @relation("ConexionCourierDefault")
 }
 
 // ==========================================
@@ -504,6 +505,7 @@ enum PlataformaConexion {
   TIENDANUBE
   WOOCOMMERCE
   VTEX
+  SFCC
   MAGENTO
   PRESTASHOP
   SHOPIFY
@@ -2904,6 +2906,9 @@ model Conexion {
   // se identifica por sus llamadas (Empresa.apiKeyHash → empresaId), no por un id
   // remoto declarado a Shipro.
   referenciaExterna String?
+
+  courierDefaultId Int?
+  courierDefault   Courier? @relation("ConexionCourierDefault", fields: [courierDefaultId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
